@@ -24,6 +24,7 @@
         <module>driftkit-clients-gemini</module>
         <module>driftkit-clients-claude</module>
         <module>driftkit-clients-deepseek</module>
+        <module>driftkit-clients-seedream</module>
         <module>driftkit-clients-spring-ai</module>
         <module>driftkit-clients-spring-ai-starter</module>
     </modules>

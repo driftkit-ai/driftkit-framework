@@ -1,6 +1,8 @@
 package ai.driftkit.common.domain.client;
 
+import ai.driftkit.common.domain.client.ModelContentMessage.ModelContentElement.ImageData;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import java.util.List;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -26,6 +28,16 @@ public class ModelImageRequest {
 
     // Quality as string to support different models with different quality enums
     private String quality;
+
+    /**
+     * Reference images for image-conditioned generation (multi-reference compose / edit), in the
+     * order the prompt refers to them ("Image 1", "Image 2", ...). Null or empty = pure text-to-image.
+     * Currently honoured by SeedreamModelClient only; other providers ignore the field.
+     */
+    private List<ImageData> referenceImages;
+
+    // Optional seed for reproducible sampling where the provider supports it
+    private Long seed;
 
     public enum Quality {
         standard, hd, low, high, medium;

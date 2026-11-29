@@ -191,6 +191,11 @@
             </dependency>
             <dependency>
                 <groupId>ai.driftkit</groupId>
+                <artifactId>driftkit-clients-seedream</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>ai.driftkit</groupId>
                 <artifactId>driftkit-audio-core</artifactId>
                 <version>${project.version}</version>
             </dependency>
