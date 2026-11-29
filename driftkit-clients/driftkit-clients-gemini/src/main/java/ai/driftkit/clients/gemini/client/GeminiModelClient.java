@@ -91,7 +91,25 @@ public class GeminiModelClient extends ModelClient implements ModelClientInit {
         this.config = config;
 
         String vProject = config.getVertexProject();
-        if (vProject != null && !vProject.isBlank()) {
+        if (config.isVertexExpress() && vProject != null && !vProject.isBlank()) {
+            // Express key WITH a project (31.10.2026): some models (gemini-4-argon, nano-banana)
+            // are only served on the project-scoped path /v1/projects/{p}/locations/{l}/..., while
+            // the project-less express path resolves the key to a default project/region that
+            // does not have them (404). Same API-key header, project-scoped path, no ADC.
+            this.expressMode = true;
+            this.vertexProject = vProject;
+            this.vertexLocation = config.getVertexLocation() != null
+                    ? config.getVertexLocation() : VERTEX_LOCATION_GLOBAL;
+            this.regionalVertex = !VERTEX_LOCATION_GLOBAL.equals(vertexLocation);
+            this.client = GeminiClientFactory.createClient(
+                    config.getApiKey(),
+                    resolveBaseUrl(),
+                    config.getConnectTimeout(),
+                    config.getReadTimeout()
+            );
+            log.info("Gemini client initialized in Vertex express mode (API key) with project={}, location={}",
+                    vertexProject, vertexLocation);
+        } else if (vProject != null && !vProject.isBlank()) {
             try {
                 this.vertexCredentials = GoogleCredentials.getApplicationDefault()
                         .createScoped("https://www.googleapis.com/auth/cloud-platform");
@@ -163,6 +181,9 @@ public class GeminiModelClient extends ModelClient implements ModelClientInit {
             return VERTEX_BASE_URL;
         }
         if (expressMode) {
+            if (vertexProject != null && regionalVertex) {
+                return "https://" + vertexLocation + "-aiplatform.googleapis.com";
+            }
             // Configurable: the host is an environment fact and may change without us.
             return Optional.ofNullable(config.getBaseUrl()).orElse(VERTEX_BASE_URL);
         }
@@ -189,6 +210,11 @@ public class GeminiModelClient extends ModelClient implements ModelClientInit {
             return VERTEX_BASE_URL + "/v1beta1" + vertexPath;
         }
         if (expressMode) {
+            if (vertexProject != null) {
+                // Express key + project: the project-scoped v1 path with the key header.
+                return resolveBaseUrl() + "/v1/projects/" + vertexProject + "/locations/" + vertexLocation
+                        + "/publishers/google/models/" + model + ":" + action;
+            }
             // v1 and publishers/, both mandatory: /v1beta/models/... on this host returns 404.
             return resolveBaseUrl() + "/v1/publishers/google/models/" + model + ":" + action;
         }
@@ -321,6 +347,9 @@ public class GeminiModelClient extends ModelClient implements ModelClientInit {
             return client.vertexBetaGenerateContent(vertexProject, vertexLocation, model, request);
         }
         if (expressMode) {
+            if (vertexProject != null) {
+                return client.vertexGenerateContent(vertexProject, vertexLocation, model, request);
+            }
             return client.expressGenerateContent(model, request);
         }
         return client.generateContent(model, request);
@@ -685,6 +714,30 @@ public class GeminiModelClient extends ModelClient implements ModelClientInit {
         if (model != null && model.toLowerCase().contains("gemini") && prompt.getReasoningEffort() != null) {
             String modelLc = model.toLowerCase();
             ThinkingConfig.ThinkingConfigBuilder thinkingBuilder = ThinkingConfig.builder();
+            if (modelLc.contains("gemini-4")) {
+                // Gemini 4 takes a thinking LEVEL, never a budget (HTTP 400 otherwise), and has
+                // no "off": the lowest level is LOW. dynamic = the model's own default (no config).
+                switch (prompt.getReasoningEffort()) {
+                    case none:
+                    case low:
+                        thinkingBuilder.thinkingLevel("LOW");
+                        break;
+                    case medium:
+                        thinkingBuilder.thinkingLevel("MEDIUM");
+                        break;
+                    case high:
+                        thinkingBuilder.thinkingLevel("HIGH");
+                        thinkingBuilder.includeThoughts(true);
+                        break;
+                    case dynamic:
+                    default:
+                        break;
+                }
+                ThinkingConfig levelConfig = thinkingBuilder.build();
+                if (levelConfig.getThinkingLevel() != null) {
+                    configBuilder.thinkingConfig(levelConfig);
+                }
+            } else {
             switch (prompt.getReasoningEffort()) {
                 case none:
                     thinkingBuilder.thinkingBudget(0);
@@ -704,6 +757,7 @@ public class GeminiModelClient extends ModelClient implements ModelClientInit {
                     break;
             }
             configBuilder.thinkingConfig(thinkingBuilder.build());
+            }
         }
         
         GeminiGenerationConfig generationConfig = configBuilder.build();

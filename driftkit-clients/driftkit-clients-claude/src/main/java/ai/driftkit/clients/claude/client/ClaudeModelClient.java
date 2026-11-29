@@ -689,12 +689,27 @@ public class ClaudeModelClient extends ModelClient implements ModelClientInit {
             ClaudeMessageRequest.ClaudeMessageRequestBuilder builder,
             ModelTextRequest prompt) {
 
-        // Handle structured outputs (JSON schema)
+        // Structured outputs (JSON schema) and effort both go in output_config;
+        // thinking is a separate top-level field. Effort/thinking only when set explicitly.
+        ClaudeReasoning.Settings reasoning =
+                ClaudeReasoning.settingsFor(Optional.ofNullable(prompt.getModel()).orElse(getModel()),
+                        prompt.getReasoningEffort());
+        ClaudeOutputFormat outputFormat = prompt.getResponseFormat() != null
+                ? ClaudeSchemaConverter.convert(prompt.getResponseFormat())
+                : null;
+        if (outputFormat != null || reasoning.effort() != null) {
+            builder.outputConfig(ClaudeOutputConfig.builder()
+                    .format(outputFormat)
+                    .effort(reasoning.effort())
+                    .build());
+        }
+        if (reasoning.thinking() != null) {
+            builder.thinking(reasoning.thinking());
+        }
+
         boolean strictMode = false;
         if (prompt.getResponseFormat() != null) {
-            ClaudeOutputFormat outputFormat = ClaudeSchemaConverter.convert(prompt.getResponseFormat());
             if (outputFormat != null) {
-                builder.outputFormat(outputFormat);
                 log.debug("Structured output enabled with schema type: {}", outputFormat.getType());
             }
             // Check if strict mode should be enabled for tools

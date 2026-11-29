@@ -67,13 +67,22 @@ public class ClaudeMessageRequest {
     private Double topP;
 
     /**
-     * Structured output format configuration.
-     * Requires beta header: anthropic-beta: structured-outputs-2025-11-13
+     * Structured output format and effort ({@code output_config}).
      *
-     * @see ClaudeOutputFormat
+     * <p>Structured outputs used to go in the top-level {@code output_format} (beta
+     * {@code structured-outputs-2025-11-13}); that parameter is deprecated.
+     *
+     * @see ClaudeOutputConfig
      */
-    @JsonProperty("output_format")
-    private ClaudeOutputFormat outputFormat;
+    @JsonProperty("output_config")
+    private ClaudeOutputConfig outputConfig;
+
+    /**
+     * Thinking configuration, e.g. {@code {"type":"adaptive"}}, {@code {"type":"disabled"}} or,
+     * on Sonnet 5.5+, {@code {"type":"between_tools"}}. Null = the model's default.
+     */
+    @JsonProperty("thinking")
+    private Map<String, Object> thinking;
 
     /**
      * Set system prompt as a list of content blocks with cache_control on the last block.
