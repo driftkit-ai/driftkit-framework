@@ -133,6 +133,17 @@ public class EtlConfig {
          */
         private Integer readTimeout;
         /**
+         * Total attempts of the HTTP client on IO errors (connect failures, read timeouts), first one included.
+         * Default (null or 1): no retry, the caller owns the retry policy. Honoured by the OpenAI client.
+         */
+        private Integer retryMaxAttempts;
+        /**
+         * Keep the declared order of schema properties on the wire (OpenAI client): {@code properties} and
+         * {@code required} of structured-output schemas follow the order of the source schema (the class's field
+         * order). Default {@code false}: the historic hash order, so existing requests stay byte for byte the same.
+         */
+        private boolean preserveSchemaOrder;
+        /**
          * Vertex AI project ID. When set, uses Vertex AI (OAuth2 ADC) instead of API key auth.
          */
         private String vertexProject;

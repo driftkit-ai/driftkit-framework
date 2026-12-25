@@ -340,6 +340,7 @@ class AgentExecutionPipeline {
                         ? spec.getTemperatureOverride() : agent.getTemperature(prompt))
                 .messages(messages)
                 .reasoningEffort(agent.getReasoningEffort())
+                .maxTokens(agent.getRequestMaxTokens())
                 .cachePolicy(agent.getCachePolicy())
                 .responseFormat(spec.getResponseFormat())
                 .tools(CollectionUtils.isNotEmpty(tools) ? tools : null)

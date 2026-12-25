@@ -101,6 +101,15 @@ public class LLMAgent implements Agent {
 
     private volatile StructuredOutputMode structuredOutputMode = StructuredOutputMode.STRICT_SCHEMA;
 
+    /** See {@link CustomLLMAgentBuilder#mediaUsesAgentTemperature(boolean)}. Default false: media always at 0.1. */
+    private volatile boolean mediaUsesAgentTemperature;
+
+    /**
+     * See {@link CustomLLMAgentBuilder#requestMaxTokens(Integer)}. Default {@code null}: no per-request output limit,
+     * the client's own setting applies (unlike {@code maxTokens}, which is the chat-history budget).
+     */
+    private volatile Integer requestMaxTokens;
+
     // Workflow context fields for tracing (mutable + volatile for hierarchical agent context injection)
     private volatile String workflowId;
     private volatile String workflowType;
@@ -418,6 +427,14 @@ public class LLMAgent implements Agent {
         }
     }
 
+    /**
+     * Temperature for structured extraction from media: {@value #STRUCTURED_EXTRACTION_TEMPERATURE} by default
+     * (legacy behaviour); with {@code mediaUsesAgentTemperature} the agent's own temperature when it is set.
+     */
+    Double mediaStructuredTemperature() {
+        return mediaUsesAgentTemperature && temperature != null ? temperature : STRUCTURED_EXTRACTION_TEMPERATURE;
+    }
+
     double getTemperature(Prompt prompt) {
         if (temperature != null) {
             return temperature;
@@ -602,7 +619,7 @@ public class LLMAgent implements Agent {
                 .media(mediaDataObjects)
                 .imageToText(true)
                 .responseFormat(structuredResponseFormat(targetClass))
-                .temperatureOverride(STRUCTURED_EXTRACTION_TEMPERATURE)
+                .temperatureOverride(mediaStructuredTemperature())
                 .mode(AgentExecutionPipeline.Mode.SINGLE_SHOT)
                 .persistence(AgentExecutionPipeline.Persistence.ASSISTANT_TEXT)
                 .traceSuffix("MEDIA_STRUCTURED")
@@ -1100,6 +1117,8 @@ public class LLMAgent implements Agent {
         private boolean autoExecuteTools = true;
         private ReasoningEffort reasoningEffort;
         private StructuredOutputMode structuredOutputMode;
+        private boolean mediaUsesAgentTemperature;
+        private Integer requestMaxTokens;
         private CachePolicy cachePolicy;
         private StoreContentExtractor storeContentExtractor;
         private Map<String, String> messageProperties;
@@ -1126,8 +1145,28 @@ public class LLMAgent implements Agent {
             return this;
         }
 
+        /**
+         * Opt-in output limit sent with every request of this agent ({@code ModelTextRequest.maxTokens}; the OpenAI
+         * client puts it into {@code max_tokens}). Not set — nothing changes: the client's configured limit applies.
+         * Separate from {@link #maxTokens(Integer)}, which is the chat-history token budget.
+         */
+        public CustomLLMAgentBuilder requestMaxTokens(Integer requestMaxTokens) {
+            this.requestMaxTokens = requestMaxTokens;
+            return this;
+        }
+
         public CustomLLMAgentBuilder structuredOutputMode(StructuredOutputMode structuredOutputMode) {
             this.structuredOutputMode = structuredOutputMode;
+            return this;
+        }
+
+        /**
+         * Opt-in: structured extraction from media ({@code executeStructuredWithMedia/Image}) uses the agent's
+         * temperature instead of the fixed {@value LLMAgent#STRUCTURED_EXTRACTION_TEMPERATURE}. Default false keeps
+         * the old behaviour (always 0.1).
+         */
+        public CustomLLMAgentBuilder mediaUsesAgentTemperature(boolean mediaUsesAgentTemperature) {
+            this.mediaUsesAgentTemperature = mediaUsesAgentTemperature;
             return this;
         }
 
@@ -1276,6 +1315,8 @@ public class LLMAgent implements Agent {
             if (memoryMode != null) {
                 agent.setMemoryMode(memoryMode);
             }
+            agent.setMediaUsesAgentTemperature(mediaUsesAgentTemperature);
+            agent.setRequestMaxTokens(requestMaxTokens);
             if (structuredOutputMode != null) {
                 agent.setStructuredOutputMode(structuredOutputMode);
             }

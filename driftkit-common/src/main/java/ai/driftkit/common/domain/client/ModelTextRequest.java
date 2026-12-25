@@ -59,6 +59,12 @@ public class ModelTextRequest {
 
     private CachePolicy cachePolicy;
 
+    /**
+     * Opt-in output limit for this request; {@code null} (default) — the client's configured limit applies. The
+     * OpenAI-compatible client sends it as {@code max_tokens}.
+     */
+    private Integer maxTokens;
+
     public static ModelTextRequestBuilder create(Role role, String model, String str) {
         return create(role, model, List.of(str), Collections.emptyList());
     }

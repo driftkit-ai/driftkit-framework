@@ -77,7 +77,8 @@ public class OpenAIModelClient extends ModelClient implements ModelClientInit {
                 config.getApiKey(),
                 Optional.ofNullable(config.getBaseUrl()).orElse("https://api.openai.com"),
                 config.getConnectTimeout(),
-                config.getReadTimeout()
+                config.getReadTimeout(),
+                config.getRetryMaxAttempts()
         );
         this.setTemperature(config.getTemperature());
         this.setModel(config.getModel());
@@ -289,17 +290,17 @@ public class OpenAIModelClient extends ModelClient implements ModelClientInit {
         Double temperature = Optional.ofNullable(prompt.getTemperature()).orElse(getTemperature());
         Boolean logprobs = Optional.ofNullable(prompt.getLogprobs()).orElse(getLogprobs());
         Integer topLogprobs = Optional.ofNullable(prompt.getTopLogprobs()).orElse(getTopLogprobs());
-        
+
         ChatCompletionRequest.ResponseFormat responseFormat = prompt.getResponseFormat() == null || prompt.getResponseFormat().getType() == ResponseType.TEXT ? null : new ChatCompletionRequest.ResponseFormat(
             prompt.getResponseFormat().getType().getValue(),
-            convertModelJsonSchema(prompt.getResponseFormat().getJsonSchema())
+            convertModelJsonSchema(prompt.getResponseFormat().getJsonSchema(), preserveSchemaOrder())
         );
         
         ChatCompletionRequest.ChatCompletionRequestBuilder reqBuilder = ChatCompletionRequest.builder()
                 .model(model)
                 .n(1)
                 .stream(true)  // Enable streaming
-                .maxTokens(getMaxTokens())
+                .maxTokens(prompt.getMaxTokens() != null ? prompt.getMaxTokens() : getMaxTokens())
                 .maxCompletionTokens(getMaxCompletionTokens())
                 .temperature(temperature)
                 .tools(tools)
@@ -467,13 +468,13 @@ public class OpenAIModelClient extends ModelClient implements ModelClientInit {
 
         ChatCompletionRequest.ResponseFormat responseFormat = prompt.getResponseFormat() == null || prompt.getResponseFormat().getType() == ResponseType.TEXT ? null : new ChatCompletionRequest.ResponseFormat(
             prompt.getResponseFormat().getType().getValue(),
-            convertModelJsonSchema(prompt.getResponseFormat().getJsonSchema())
+            convertModelJsonSchema(prompt.getResponseFormat().getJsonSchema(), preserveSchemaOrder())
         );
 
         ChatCompletionRequest req = ChatCompletionRequest.builder()
                 .model(model)
                 .n(1)
-                .maxTokens(getMaxTokens())
+                .maxTokens(prompt.getMaxTokens() != null ? prompt.getMaxTokens() : getMaxTokens())
                 .maxCompletionTokens(getMaxCompletionTokens())
                 .temperature(temperature)
                 .tools(tools)
@@ -498,8 +499,21 @@ public class OpenAIModelClient extends ModelClient implements ModelClientInit {
         }
     }
 
-    private static void setModelRelatedProps(ModelTextRequest prompt, String model, ChatCompletionRequest req) {
-        if (model != null && (model.startsWith("o") || model.contains("gpt-5"))) {
+    static boolean isOpenAIReasoningModel(String model) {
+        return model != null && (model.startsWith("o") || model.contains("gpt-5"));
+    }
+
+    static void setModelRelatedProps(ModelTextRequest prompt, String model, ChatCompletionRequest req) {
+        if (!isOpenAIReasoningModel(model)) {
+            // OpenAI-compatible servers (vLLM, llama.cpp, Ollama-style gateways) accept reasoning_effort
+            // with their own values, e.g. "none" for Qwen. Pass it through untouched, keep temperature.
+            ReasoningEffort effort = prompt.getReasoningEffort();
+            if (effort != null) {
+                req.setReasoningEffort(effort.name());
+            }
+        }
+
+        if (isOpenAIReasoningModel(model)) {
             req.setTemperature(null);
             ReasoningEffort effort = prompt.getReasoningEffort();
 
@@ -526,16 +540,28 @@ public class OpenAIModelClient extends ModelClient implements ModelClientInit {
     }
 
     public static ChatCompletionRequest.ResponseFormat.JsonSchema convertModelJsonSchema(ResponseFormat.JsonSchema schemaA) {
+        return convertModelJsonSchema(schemaA, false);
+    }
+
+    /** Whether this client keeps the declared order of schema properties ({@link VaultConfig#isPreserveSchemaOrder()}). */
+    private boolean preserveSchemaOrder() {
+        return config != null && config.isPreserveSchemaOrder();
+    }
+
+    /**
+     * Converts the schema for the wire.
+     *
+     * @param preserveOrder {@code true}: {@code properties} and {@code required} (at every level) keep the order of the
+     *                      source schema; {@code false}: the historic hash order (unchanged default)
+     */
+    public static ChatCompletionRequest.ResponseFormat.JsonSchema convertModelJsonSchema(ResponseFormat.JsonSchema schemaA,
+                                                                                        boolean preserveOrder) {
         if (schemaA == null) {
             return null;
         }
 
         Map<String, ChatCompletionRequest.ResponseFormat.Property> properties = schemaA.getProperties() != null
-                ? schemaA.getProperties().entrySet().stream()
-                .collect(Collectors.toMap(
-                        Map.Entry::getKey,
-                        entry -> convertSchemaProperty(entry.getValue())
-                ))
+                ? convertProperties(schemaA.getProperties(), preserveOrder)
                 : null;
 
         ChatCompletionRequest.ResponseFormat.SchemaDefinition schemaDefinition = 
@@ -560,23 +586,42 @@ public class OpenAIModelClient extends ModelClient implements ModelClientInit {
         return result;
     }
 
-    private static ChatCompletionRequest.ResponseFormat.Property convertSchemaProperty(ResponseFormat.SchemaProperty property) {
+    /**
+     * Converts a properties map. {@code preserveOrder}: a {@link LinkedHashMap} in the source order; otherwise the
+     * historic {@code Collectors.toMap} (a {@code HashMap}), kept as is so default requests do not change.
+     */
+    private static Map<String, ChatCompletionRequest.ResponseFormat.Property> convertProperties(
+            Map<String, ResponseFormat.SchemaProperty> source, boolean preserveOrder) {
+        if (preserveOrder) {
+            return source.entrySet().stream()
+                    .collect(Collectors.toMap(
+                            Map.Entry::getKey,
+                            entry -> convertSchemaProperty(entry.getValue(), true),
+                            (a, b) -> a,
+                            LinkedHashMap::new
+                    ));
+        }
+        return source.entrySet().stream()
+                .collect(Collectors.toMap(
+                        Map.Entry::getKey,
+                        entry -> convertSchemaProperty(entry.getValue(), false)
+                ));
+    }
+
+    private static ChatCompletionRequest.ResponseFormat.Property convertSchemaProperty(ResponseFormat.SchemaProperty property,
+                                                                                       boolean preserveOrder) {
         if (property == null) {
             return null;
         }
 
         Map<String, ChatCompletionRequest.ResponseFormat.Property> nestedProperties = null;
         if (property.getProperties() != null) {
-            nestedProperties = property.getProperties().entrySet().stream()
-                .collect(Collectors.toMap(
-                    Map.Entry::getKey,
-                    entry -> convertSchemaProperty(entry.getValue())
-                ));
+            nestedProperties = convertProperties(property.getProperties(), preserveOrder);
         }
 
         ChatCompletionRequest.ResponseFormat.Property items = null;
         if (property.getItems() != null) {
-            items = convertSchemaProperty(property.getItems());
+            items = convertSchemaProperty(property.getItems(), preserveOrder);
         }
 
         ChatCompletionRequest.ResponseFormat.Property result = new ChatCompletionRequest.ResponseFormat.Property(
@@ -584,6 +629,8 @@ public class OpenAIModelClient extends ModelClient implements ModelClientInit {
                 property.getDescription(),
                 property.getEnumValues()
         );
+        // Only when the caller set it explicitly; null is not serialized (NON_NULL).
+        result.setPattern(property.getPattern());
 
         if (nestedProperties != null) {
             result.setProperties(nestedProperties);

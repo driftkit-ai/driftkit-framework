@@ -418,6 +418,19 @@ public class ChatCompletionRequest {
             @JsonProperty("additionalProperties")
             private Object additionalProperties;
 
+            /**
+             * JSON-schema {@code pattern} of a string property. {@code null} (the default) is not serialized, so a
+             * request without patterns is byte for byte the one before this field existed.
+             */
+            @JsonProperty("pattern")
+            private String pattern;
+
+            /** The constructor as it was before {@link #pattern}: callers compiled against it keep working. */
+            public Property(String type, String description, List<String> enumValues, Map<String, Property> properties,
+                            List<String> required, Property items, Object additionalProperties) {
+                this(type, description, enumValues, properties, required, items, additionalProperties, null);
+            }
+
             public Property(String type, String description, List<String> enumValues) {
                 this.type = type;
                 this.description = description;

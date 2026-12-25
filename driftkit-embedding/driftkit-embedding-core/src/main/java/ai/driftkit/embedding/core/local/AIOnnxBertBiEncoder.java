@@ -1,6 +1,5 @@
 package ai.driftkit.embedding.core.local;
 
-import ai.djl.huggingface.tokenizers.Encoding;
 import ai.djl.huggingface.tokenizers.HuggingFaceTokenizer;
 import ai.onnxruntime.OnnxTensor;
 import ai.onnxruntime.OrtEnvironment;
@@ -16,14 +15,14 @@ import lombok.NoArgsConstructor;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.Accessors;
 
+import java.io.IOException;
 import java.nio.LongBuffer;
 import java.nio.file.Path;
 import java.util.*;
-import java.util.stream.Collectors;
 
 public class AIOnnxBertBiEncoder {
 
-    private static final int MAX_SEQUENCE_LENGTH = 510; // 512 - 2 (special tokens [CLS] and [SEP])
+    private static final int MAX_SEQUENCE_LENGTH = 510; // 512 - 2 special tokens ([CLS]/[SEP] or <s>/</s>)
     public static final String CLS = "[CLS]";
     public static final String SEP = "[SEP]";
 
@@ -41,75 +40,77 @@ public class AIOnnxBertBiEncoder {
             this.session = environment.createSession(modelPath);
             this.expectedInputs = session.getInputNames();
 
-            this.tokenizer = HuggingFaceTokenizer.builder().optTokenizerPath(Path.of(tokenizerPath))
-                    .optPadding(false)
-                    .optAddSpecialTokens(addCls)
-                    //.optWithOverflowingTokens(true)
-                    .optTruncation(true)
-                    .build();
-
+            this.tokenizer = createTokenizer(Path.of(tokenizerPath), addCls);
             this.poolingMode = ValidationUtils.ensureNotNull(poolingMode, "poolingMode");
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
     }
 
-    public EmbeddingAndTokenCount embed(String text) {
+    /**
+     * No truncation: long texts are split into windows by {@link #inputIdWindows}. {@code addSpecialTokens} only
+     * affects {@link #countTokens}; windows get the model's special tokens explicitly.
+     */
+    static HuggingFaceTokenizer createTokenizer(Path tokenizerPath, boolean addSpecialTokens) throws IOException {
+        return HuggingFaceTokenizer.builder().optTokenizerPath(tokenizerPath)
+                .optPadding(false)
+                .optAddSpecialTokens(addSpecialTokens)
+                .optTruncation(false)
+                .build();
+    }
 
-        List<String> tokens = tokenizer.tokenize(text);
-        List<List<String>> partitions = partition(tokens, MAX_SEQUENCE_LENGTH);
+    public EmbeddingAndTokenCount embed(String text) {
+        List<long[]> windows = inputIdWindows(tokenizer, text, addCls, MAX_SEQUENCE_LENGTH);
 
         List<float[]> embeddings = new ArrayList<>();
-        for (List<String> partition : partitions) {
-            try (Result result = encode(partition)) {
-                float[] embedding = toEmbedding(result);
-                embeddings.add(embedding);
+        List<Integer> weights = new ArrayList<>();
+        int tokenCount = 0;
+        for (long[] window : windows) {
+            try (Result result = encode(window)) {
+                embeddings.add(toEmbedding(result));
             } catch (OrtException e) {
                 throw new RuntimeException(e);
             }
+            weights.add(window.length);
+            tokenCount += window.length;
         }
-
-        List<Integer> weights = partitions.stream()
-                .map(List::size)
-                .collect(Collectors.toList());
 
         float[] embedding = normalize(weightedAverage(embeddings, weights));
 
-        return new EmbeddingAndTokenCount(embedding, tokens.size());
+        return new EmbeddingAndTokenCount(embedding, tokenCount);
     }
 
-    private List<List<String>> partition(List<String> tokens, int partitionSize) {
-        List<List<String>> partitions = new ArrayList<>();
+    /**
+     * Token ids of {@code text} split into windows of at most {@code maxContentTokens}, each wrapped in the
+     * tokenizer's own special tokens when {@code addSpecialTokens} is set: {@code [CLS] … [SEP]} for BERT,
+     * {@code <s> … </s>} for XLM-R (multilingual-e5). The special tokens are taken from the tokenizer's post-processor
+     * (encoding of an empty string), not hard-coded, so both families work.
+     */
+    static List<long[]> inputIdWindows(HuggingFaceTokenizer tokenizer, String text, boolean addSpecialTokens,
+                                       int maxContentTokens) {
+        long[] content = tokenizer.encode(text, false, false).getIds();
+        long[] specials = addSpecialTokens ? tokenizer.encode("", true, false).getIds() : new long[0];
+        long[] prefix = specials.length > 0 ? new long[]{specials[0]} : new long[0];
+        long[] suffix = specials.length > 1 ? new long[]{specials[specials.length - 1]} : new long[0];
 
-        int startIdx = 0;
-        int lastIdx = 0;
-
-        if (tokens.size() > 2 && tokens.get(0).equals(CLS) && tokens.get(tokens.size() - 1).equals(SEP)) {
-            startIdx = 1;
-            lastIdx = -1;
-        }
-
-        for (int from = startIdx; from < tokens.size() - 1; from += partitionSize) {
-            int to = Math.min(tokens.size() + lastIdx, from + partitionSize);
-            List<String> partition = new ArrayList<>(tokens.subList(from, to));
-
-            if (addCls && partition.size() < 2 || !partition.get(0).equals("CLS") || !partition.get(tokens.size() - 1).equals("SEP")) {
-                partition.addFirst("CLS");
-                partition.addLast("SEP");
-            }
-
-            partitions.add(partition);
-        }
-        return partitions;
+        List<long[]> windows = new ArrayList<>();
+        int from = 0;
+        do {
+            int to = Math.min(content.length, from + maxContentTokens);
+            long[] window = new long[prefix.length + (to - from) + suffix.length];
+            System.arraycopy(prefix, 0, window, 0, prefix.length);
+            System.arraycopy(content, from, window, prefix.length, to - from);
+            System.arraycopy(suffix, 0, window, prefix.length + (to - from), suffix.length);
+            windows.add(window);
+            from = to;
+        } while (from < content.length);
+        return windows;
     }
 
-    private Result encode(List<String> tokens) throws OrtException {
-
-        Encoding encoding = tokenizer.encode(toText(tokens), true, false);
-
-        long[] inputIds = encoding.getIds();
-        long[] attentionMask = encoding.getAttentionMask();
-        long[] tokenTypeIds = encoding.getTypeIds();
+    private Result encode(long[] inputIds) throws OrtException {
+        long[] attentionMask = new long[inputIds.length];
+        Arrays.fill(attentionMask, 1L);
+        long[] tokenTypeIds = new long[inputIds.length];
 
         long[] shape = {1, inputIds.length};
 
@@ -127,24 +128,6 @@ public class AIOnnxBertBiEncoder {
             }
 
             return session.run(inputs);
-        }
-    }
-
-    private String toText(List<String> tokens) {
-        String text = tokenizer.buildSentence(tokens);
-
-        List<String> tokenized = tokenizer.tokenize(text);
-        List<String> tokenizedWithoutSpecialTokens = new LinkedList<>(tokenized);
-
-        if (addCls) {
-            tokenizedWithoutSpecialTokens.remove(0);
-            tokenizedWithoutSpecialTokens.remove(tokenizedWithoutSpecialTokens.size() - 1);
-        }
-
-        if (tokenizedWithoutSpecialTokens.equals(tokens)) {
-            return text;
-        } else {
-            return String.join("", tokens);
         }
     }
 

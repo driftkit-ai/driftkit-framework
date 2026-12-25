@@ -2,6 +2,7 @@ package ai.driftkit.common.domain.client;
 
 import ai.driftkit.common.utils.JsonSchemaGenerator;
 import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonValue;
 import lombok.AllArgsConstructor;
@@ -134,5 +135,21 @@ public class ResponseFormat {
 
         @JsonProperty("additionalProperties")
         private Object additionalProperties;
+
+        /**
+         * JSON-schema {@code pattern} for a string property; set explicitly by the caller (never by
+         * {@link JsonSchemaGenerator}). {@code null} by default and then not serialized, so schemas without it are
+         * unchanged on every client.
+         */
+        @JsonProperty("pattern")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private String pattern;
+
+        /** The constructor as it was before {@link #pattern}: callers compiled against it keep working. */
+        public SchemaProperty(String type, String description, List<String> enumValues,
+                              Map<String, SchemaProperty> properties, List<String> required, SchemaProperty items,
+                              Object additionalProperties) {
+            this(type, description, enumValues, properties, required, items, additionalProperties, null);
+        }
     }
 }
