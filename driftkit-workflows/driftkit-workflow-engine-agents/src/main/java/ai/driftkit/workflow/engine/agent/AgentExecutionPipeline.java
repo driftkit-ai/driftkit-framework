@@ -289,6 +289,7 @@ class AgentExecutionPipeline {
                 .tools(tools)
                 .reasoningEffort(agent.getReasoningEffort())
                 .cachePolicy(agent.getCachePolicy())
+                .maxTokens(agent.getRequestMaxTokens())
                 .build();
 
         ToolCallExecutor executor = new ToolCallExecutor(agent.getToolRegistry(),

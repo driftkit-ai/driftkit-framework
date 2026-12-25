@@ -28,7 +28,7 @@ public class AIOnnxBertBiEncoderTokensTest {
     public void xlmrStyleTokenizerGetsSAndSlashS() throws IOException {
         HuggingFaceTokenizer tokenizer = tokenizer("<s>", 0, "</s>", 2);
 
-        List<long[]> windows = AIOnnxBertBiEncoder.inputIdWindows(tokenizer, "query: мия пьёт кофе", true, 510);
+        List<long[]> windows = AIOnnxBertBiEncoder.inputIdWindows(tokenizer, "query: мия пьёт кофе", true, 510, 16);
 
         assertEquals(1, windows.size());
         assertArrayEquals(new long[]{0, 3, 4, 5, 6, 2}, windows.get(0));
@@ -38,7 +38,7 @@ public class AIOnnxBertBiEncoderTokensTest {
     public void bertStyleTokenizerGetsClsAndSep() throws IOException {
         HuggingFaceTokenizer tokenizer = tokenizer("[CLS]", 101, "[SEP]", 102);
 
-        List<long[]> windows = AIOnnxBertBiEncoder.inputIdWindows(tokenizer, "мия пьёт кофе", true, 510);
+        List<long[]> windows = AIOnnxBertBiEncoder.inputIdWindows(tokenizer, "мия пьёт кофе", true, 510, 16);
 
         assertArrayEquals(new long[]{101, 4, 5, 6, 102}, windows.get(0));
     }
@@ -47,7 +47,7 @@ public class AIOnnxBertBiEncoderTokensTest {
     public void longTextIsSplitAndEveryWindowIsWrapped() throws IOException {
         HuggingFaceTokenizer tokenizer = tokenizer("<s>", 0, "</s>", 2);
 
-        List<long[]> windows = AIOnnxBertBiEncoder.inputIdWindows(tokenizer, "query: мия пьёт кофе мия", true, 2);
+        List<long[]> windows = AIOnnxBertBiEncoder.inputIdWindows(tokenizer, "query: мия пьёт кофе мия", true, 2, 16);
 
         assertEquals(3, windows.size());
         assertArrayEquals(new long[]{0, 3, 4, 2}, windows.get(0));
@@ -59,9 +59,33 @@ public class AIOnnxBertBiEncoderTokensTest {
     public void withoutSpecialTokensIdsAreRaw() throws IOException {
         HuggingFaceTokenizer tokenizer = tokenizer("<s>", 0, "</s>", 2);
 
-        List<long[]> windows = AIOnnxBertBiEncoder.inputIdWindows(tokenizer, "мия пьёт кофе", false, 510);
+        List<long[]> windows = AIOnnxBertBiEncoder.inputIdWindows(tokenizer, "мия пьёт кофе", false, 510, 16);
 
         assertArrayEquals(new long[]{4, 5, 6}, windows.get(0));
+    }
+
+    @Test
+    public void windowsAreCappedAndTheTailIsDropped() throws IOException {
+        HuggingFaceTokenizer tokenizer = tokenizer("<s>", 0, "</s>", 2);
+
+        // 5 content tokens, 2 per window: uncapped that is 3 windows; capped at 2 the last token is dropped.
+        List<long[]> windows = AIOnnxBertBiEncoder.inputIdWindows(tokenizer, "query: мия пьёт кофе мия", true, 2, 2);
+
+        assertEquals(2, windows.size());
+        assertArrayEquals(new long[]{0, 3, 4, 2}, windows.get(0));
+        assertArrayEquals(new long[]{0, 5, 6, 2}, windows.get(1));
+    }
+
+    @Test
+    public void hugeTextIsCutBeforeTokenization() throws IOException {
+        HuggingFaceTokenizer tokenizer = tokenizer("<s>", 0, "</s>", 2);
+        String huge = "мия ".repeat(1_000_000); // 4M characters, 1M tokens
+
+        List<long[]> windows = AIOnnxBertBiEncoder.inputIdWindows(tokenizer, huge, true, 510, 2);
+
+        assertEquals(2, windows.size());
+        assertEquals(512, windows.get(0).length);
+        assertEquals(512, windows.get(1).length);
     }
 
     /** Tiny word-level tokenizer.json with a {@code TemplateProcessing} post-processor like the real ones. */

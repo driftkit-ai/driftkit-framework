@@ -36,7 +36,8 @@ public class BertGenericEmbeddingModel implements EmbeddingModel {
             config.get(EtlConfig.TOKENIZER_PATH),
             PoolingMode.MEAN,
             // BERT-family and XLM-R sentence encoders (MiniLM, multilingual-e5) are trained with their special tokens.
-            true
+            true,
+            config.getInt(EtlConfig.MAX_WINDOWS, AIOnnxBertBiEncoder.DEFAULT_MAX_WINDOWS)
         );
     }
 

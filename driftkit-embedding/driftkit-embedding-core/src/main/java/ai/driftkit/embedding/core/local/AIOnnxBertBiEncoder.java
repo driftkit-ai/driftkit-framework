@@ -14,15 +14,24 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.Accessors;
+import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.nio.LongBuffer;
 import java.nio.file.Path;
 import java.util.*;
 
+@Slf4j
 public class AIOnnxBertBiEncoder {
 
     private static final int MAX_SEQUENCE_LENGTH = 510; // 512 - 2 special tokens ([CLS]/[SEP] or <s>/</s>)
+    /** Default cap of windows per text: ~8K tokens, so one huge input cannot run inference without bound. */
+    public static final int DEFAULT_MAX_WINDOWS = 16;
+    /**
+     * Characters kept per allowed token before tokenization. A token is far shorter than this in practice; the cut
+     * only bounds the tokenizer's own work on huge inputs, the token cap below is the real limit.
+     */
+    private static final int MAX_CHARS_PER_TOKEN = 32;
     public static final String CLS = "[CLS]";
     public static final String SEP = "[SEP]";
 
@@ -32,9 +41,20 @@ public class AIOnnxBertBiEncoder {
     private final HuggingFaceTokenizer tokenizer;
     private final PoolingMode poolingMode;
     private final boolean addCls;
+    private final int maxWindows;
 
     public AIOnnxBertBiEncoder(String modelPath, String tokenizerPath, PoolingMode poolingMode, boolean addCls) {
+        this(modelPath, tokenizerPath, poolingMode, addCls, DEFAULT_MAX_WINDOWS);
+    }
+
+    /** @param maxWindows max 512-token windows embedded per text (≥ 1); tokens beyond them are dropped. */
+    public AIOnnxBertBiEncoder(String modelPath, String tokenizerPath, PoolingMode poolingMode, boolean addCls,
+                               int maxWindows) {
+        if (maxWindows < 1) {
+            throw DriftKitExceptions.illegalArgument("maxWindows must be >= 1: " + maxWindows);
+        }
         this.addCls = addCls;
+        this.maxWindows = maxWindows;
         try {
             this.environment = OrtEnvironment.getEnvironment();
             this.session = environment.createSession(modelPath);
@@ -60,7 +80,7 @@ public class AIOnnxBertBiEncoder {
     }
 
     public EmbeddingAndTokenCount embed(String text) {
-        List<long[]> windows = inputIdWindows(tokenizer, text, addCls, MAX_SEQUENCE_LENGTH);
+        List<long[]> windows = inputIdWindows(tokenizer, text, addCls, MAX_SEQUENCE_LENGTH, maxWindows);
 
         List<float[]> embeddings = new ArrayList<>();
         List<Integer> weights = new ArrayList<>();
@@ -85,10 +105,32 @@ public class AIOnnxBertBiEncoder {
      * tokenizer's own special tokens when {@code addSpecialTokens} is set: {@code [CLS] … [SEP]} for BERT,
      * {@code <s> … </s>} for XLM-R (multilingual-e5). The special tokens are taken from the tokenizer's post-processor
      * (encoding of an empty string), not hard-coded, so both families work.
+     *
+     * <p>At most {@code maxWindows} windows are returned: the text is cut to
+     * {@code maxWindows * maxContentTokens * }{@value #MAX_CHARS_PER_TOKEN} characters before tokenization and the
+     * token ids to {@code maxWindows * maxContentTokens}; what is cut is logged and not embedded.</p>
      */
     static List<long[]> inputIdWindows(HuggingFaceTokenizer tokenizer, String text, boolean addSpecialTokens,
-                                       int maxContentTokens) {
-        long[] content = tokenizer.encode(text, false, false).getIds();
+                                       int maxContentTokens, int maxWindows) {
+        long maxTokens = (long) maxWindows * maxContentTokens;
+        long maxChars = maxTokens * MAX_CHARS_PER_TOKEN;
+        String bounded = text;
+        if (text.length() > maxChars) {
+            int cut = (int) maxChars;
+            if (Character.isHighSurrogate(text.charAt(cut - 1))) {
+                cut--;
+            }
+            bounded = text.substring(0, cut);
+        }
+        long[] content = tokenizer.encode(bounded, false, false).getIds();
+        if (content.length > maxTokens) {
+            log.warn("Embedding input cut to {} tokens ({} windows); {} tokens dropped",
+                    maxTokens, maxWindows, content.length - maxTokens);
+            content = Arrays.copyOf(content, (int) maxTokens);
+        } else if (bounded.length() < text.length()) {
+            log.warn("Embedding input cut to {} characters before tokenization ({} windows); {} characters dropped",
+                    bounded.length(), maxWindows, text.length() - bounded.length());
+        }
         long[] specials = addSpecialTokens ? tokenizer.encode("", true, false).getIds() : new long[0];
         long[] prefix = specials.length > 0 ? new long[]{specials[0]} : new long[0];
         long[] suffix = specials.length > 1 ? new long[]{specials[specials.length - 1]} : new long[0];

@@ -14,6 +14,8 @@ public class EtlConfig {
     public static final String MODEL_NAME = "modelName";
     public static final String MODEL_PATH = "modelPath";
     public static final String TOKENIZER_PATH = "tokenizerPath";
+    /** Local ONNX encoder: max 512-token windows embedded per text; the rest of a longer text is dropped. */
+    public static final String MAX_WINDOWS = "maxWindows";
     public static final String ENDPOINT = "endpoint";
     public static final String HOST = "host";
     public static final String BASE_QUERY = "baseQuery";

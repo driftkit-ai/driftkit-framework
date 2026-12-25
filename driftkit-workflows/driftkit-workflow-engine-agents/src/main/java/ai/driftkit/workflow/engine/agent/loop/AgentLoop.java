@@ -53,6 +53,8 @@ public class AgentLoop {
         List<ModelClient.Tool> tools;
         ModelTextRequest.ReasoningEffort reasoningEffort;
         CachePolicy cachePolicy;
+        /** Opt-in per-request output limit ({@code ModelTextRequest.maxTokens}); {@code null} — the client's limit. */
+        Integer maxTokens;
     }
 
     /** Per-turn observer; LLMAgent plugs request tracing in here. */
@@ -367,6 +369,7 @@ public class AgentLoop {
                 .messages(messages)
                 .reasoningEffort(requestConfig.getReasoningEffort())
                 .cachePolicy(requestConfig.getCachePolicy())
+                .maxTokens(requestConfig.getMaxTokens())
                 .tools(hasTools ? requestConfig.getTools() : null)
                 .toolMode(hasTools ? ToolMode.auto : null)
                 .build();
